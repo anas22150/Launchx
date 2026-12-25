@@ -109,7 +109,8 @@ def settings():
         saved={r["provider"] for r in c.execute("SELECT provider FROM provider_credentials").fetchall()}
     items=[{"name":p,"fields":CREDENTIAL_FIELDS[p],"connected":p in saved} for p in CREDENTIAL_FIELDS]
     return page(SETTINGS,items=items,csrf=session["csrf"])
-\n@app.get("/health")
+
+@app.get("/health")
 def health(): return {"status":"ok","service":"LaunchX"}
 @app.route("/login",methods=["GET","POST"])
 def login():
