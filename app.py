@@ -1,4 +1,4 @@
-import os, sqlite3, secrets, hmac, uuid, zipfile, json, base64
+import os, sqlite3, secrets, hmac, uuid, zipfile, json, base64, urllib.request, urllib.error
 from pathlib import Path
 from datetime import datetime, timezone
 from flask import Flask, request, redirect, session, flash, render_template_string, abort
@@ -68,7 +68,7 @@ SETTINGS="""<section class="hero"><h1>إعدادات ربط منصات النش�
 <div class="grid">{% for item in items %}<div class="card"><h2>{{item.name}}</h2><p>{% if item.connected %}<span class="badge">تم حفظ بيانات الربط</span>{% else %}<span class="badge">غير مربوط</span>{% endif %}</p><form method="post" action="/settings">
 <input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="provider" value="{{item.name}}">
 {% for key,label in item.fields %}<label>{{label}}</label><input name="{{key}}" type="password" autocomplete="new-password" placeholder="{% if item.connected %}اتركه فارغًا للاحتفاظ بالقيمة الحالية{% else %}أدخل {{label}}{% endif %}" {% if not item.connected %}required{% endif %}>{% endfor %}
-<button class="btn">حفظ بيانات الربط</button></form>
+<button class="btn">حفظ بيانات الربط</button> <button class="btn secondary" formaction="/settings/test" formmethod="post">اختبار الاتصال</button></form>
 {% if item.connected %}<form method="post" action="/settings"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="provider" value="{{item.name}}"><input type="hidden" name="action" value="remove"><button class="btn danger">إزالة الربط</button></form>{% endif %}
 </div>{% endfor %}</div>
 <div class="card"><h3>مهم قبل النشر</h3><p>هذه الصفحة تحفظ المفاتيح بأمان. اختبار الصلاحيات وتنفيذ عمليات البناء والنشر لكل مزود مرحلة منفصلة؛ لن نعرض المشروع على أنه منشور إلا بعد تأكيد المزود وإرجاع رابط صالح.</p><a class="btn secondary" href="/">العودة للوحة</a></div>"""
@@ -110,7 +110,60 @@ def settings():
     items=[{"name":p,"fields":CREDENTIAL_FIELDS[p],"connected":p in saved} for p in CREDENTIAL_FIELDS]
     return page(SETTINGS,items=items,csrf=session["csrf"])
 
-@app.get("/health")
+
+@app.post("/settings/test")
+def test_provider():
+    if not session.get("user"): return redirect("/login")
+    if not hmac.compare_digest(request.form.get("csrf",""),session.get("csrf","")): abort(400)
+    provider=request.form.get("provider","")
+    if provider not in CREDENTIAL_FIELDS: abort(400)
+    with conn() as c:
+        row=c.execute("SELECT encrypted_payload FROM provider_credentials WHERE provider=?",(provider,)).fetchone()
+    if not row:
+        flash("احفظ بيانات "+provider+" أولًا قبل اختبار الاتصال.")
+        return redirect("/settings")
+    try:
+        data=json.loads(vault().decrypt(row["encrypted_payload"]).decode())
+        token=data.get("api_key") or data.get("api_token") or data.get("token")
+        if provider=="Render":
+            url="https://api.render.com/v1/services?limit=1"
+            req=urllib.request.Request(url,headers={"Authorization":"Bearer "+token,"Accept":"application/json"})
+        elif provider=="Vercel":
+            url="https://api.vercel.com/v2/user"
+            req=urllib.request.Request(url,headers={"Authorization":"Bearer "+token})
+        elif provider=="Netlify":
+            url="https://api.netlify.com/api/v1/user"
+            req=urllib.request.Request(url,headers={"Authorization":"Bearer "+token,"User-Agent":"LaunchX"})
+        elif provider=="Cloudflare Pages":
+            url="https://api.cloudflare.com/client/v4/user/tokens/verify"
+            req=urllib.request.Request(url,headers={"Authorization":"Bearer "+data["api_token"]})
+        elif provider=="GitHub Pages":
+            url="https://api.github.com/user"
+            req=urllib.request.Request(url,headers={"Authorization":"Bearer "+token,"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"})
+        elif provider=="Railway":
+            url="https://backboard.railway.com/graphql/v2"
+            payload=json.dumps({"query":"query { me { id } }"}).encode()
+            req=urllib.request.Request(url,data=payload,headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"})
+        else:
+            flash("اختبار الاتصال غير متاح لهذا المزود.")
+            return redirect("/settings")
+        with urllib.request.urlopen(req,timeout=15) as response:
+            body=response.read(12000).decode("utf-8","replace")
+            parsed=json.loads(body) if body else {}
+            if provider=="Cloudflare Pages":
+                ok=response.status==200 and parsed.get("success") and parsed.get("result",{}).get("status")=="active"
+            elif provider=="Railway":
+                ok=response.status==200 and not parsed.get("errors") and bool(parsed.get("data"))
+            else:
+                ok=response.status==200
+        if ok: flash("نجح اختبار الاتصال مع "+provider+". المفتاح صالح للوصول إلى واجهة الحساب.")
+        else: flash("وصلنا إلى "+provider+" لكن لم يتم تأكيد صلاحية المفتاح. راجع الصلاحيات.")
+    except urllib.error.HTTPError as e:
+        flash("فشل اختبار "+provider+" (HTTP "+str(e.code)+"). تحقق من المفتاح وصلاحياته.")
+    except Exception:
+        flash("تعذر الاتصال بـ "+provider+". قد تكون الخدمة غير متاحة مؤقتًا أو بيانات الربط غير صحيحة.")
+    return redirect("/settings")
+\n@app.get("/health")
 def health(): return {"status":"ok","service":"LaunchX"}
 @app.route("/login",methods=["GET","POST"])
 def login():
