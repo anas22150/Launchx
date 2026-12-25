@@ -182,7 +182,7 @@ def new_project():
     if not session.get("user"): return redirect("/login")
     if request.method=="POST":
         name=request.form.get("name","").strip(); kind=request.form.get("kind","github"); repo=request.form.get("repo","").strip()
-        provider=request.form.get("provider","Render"); notes=request.form.get("notes","").strip()
+        provider=request.form.get("provider","Vercel"); notes=request.form.get("notes","").strip()
         if not name: flash("اسم المشروع مطلوب."); return redirect("/projects/new")
         pid=uuid.uuid4().hex[:12]; source=repo
         if kind=="github":
