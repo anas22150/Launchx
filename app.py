@@ -1,8 +1,9 @@
-import os, sqlite3, secrets, hmac, uuid, zipfile
+import os, sqlite3, secrets, hmac, uuid, zipfile, json, base64
 from pathlib import Path
 from datetime import datetime, timezone
 from flask import Flask, request, redirect, session, flash, render_template_string, abort
 from werkzeug.utils import secure_filename
+from cryptography.fernet import Fernet, InvalidToken
 
 BASE=Path(__file__).resolve().parent
 DATA=Path(os.getenv("DATA_DIR","data")).resolve()
@@ -24,6 +25,18 @@ app.config.update(
     PERMANENT_SESSION_LIFETIME=3600,
 )
 PROVIDERS=["Render","Vercel","Netlify","Cloudflare Pages","GitHub Pages","Railway","Custom"]
+CREDENTIAL_FIELDS={
+ "Render":[("api_key","Render API Key")],
+ "Vercel":[("token","Vercel Access Token")],
+ "Netlify":[("token","Netlify Personal Access Token")],
+ "Cloudflare Pages":[("api_token","Cloudflare API Token"),("account_id","Cloudflare Account ID")],
+ "GitHub Pages":[("token","GitHub Personal Access Token")],
+ "Railway":[("token","Railway API Token")],
+}
+def vault():
+    # Derive a domain-separated encryption key; never store provider secrets in plaintext.
+    raw=hmac.new(SECRET_KEY.encode(),b"LaunchX provider credential vault v1",__import__("hashlib").sha256).digest()
+    return Fernet(base64.urlsafe_b64encode(raw))
 def now(): return datetime.now(timezone.utc).isoformat(timespec="seconds")
 def conn():
     c=sqlite3.connect(DB); c.row_factory=sqlite3.Row; return c
@@ -31,6 +44,7 @@ def init_db():
     with conn() as c:
         c.execute("""CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,name TEXT NOT NULL,source_type TEXT NOT NULL,source TEXT NOT NULL,provider TEXT NOT NULL,status TEXT NOT NULL,notes TEXT,created_at TEXT NOT NULL)""")
         c.execute("""CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY AUTOINCREMENT,project_id TEXT NOT NULL,message TEXT NOT NULL,created_at TEXT NOT NULL)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS provider_credentials(provider TEXT PRIMARY KEY,encrypted_payload BLOB NOT NULL,updated_at TEXT NOT NULL)""")
 init_db()
 def log(pid,msg):
     with conn() as c: c.execute("INSERT INTO activity(project_id,message,created_at) VALUES(?,?,?)",(pid,msg,now()))
@@ -40,7 +54,7 @@ def auth():
 STYLE="""<style>
 *{box-sizing:border-box}body{margin:0;background:#0b1020;color:#edf2ff;font:15px Arial,sans-serif}a{color:#9fc3ff;text-decoration:none}.top{padding:18px 5%;background:#121c33;border-bottom:1px solid #293958;display:flex;justify-content:space-between;align-items:center}.logo{font-size:25px;font-weight:800;color:#80aaff}.wrap{max-width:1100px;margin:28px auto;padding:0 16px}.hero,.card{background:#141f37;border:1px solid #2b3b5e;border-radius:16px;padding:20px;margin:14px 0}.hero{background:linear-gradient(120deg,#1b3158,#121b30)}h1{margin-top:0}p{color:#bdc9df;line-height:1.7}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}.btn{display:inline-block;border:0;border-radius:9px;padding:11px 16px;background:#3979ee;color:white;font-weight:bold;cursor:pointer}.secondary{background:#2b3b59}.danger{background:#a43d52}input,select,textarea{width:100%;padding:12px;margin:7px 0 15px;background:#0b1427;color:white;border:1px solid #35496e;border-radius:8px}label{color:#dbe5f8}table{width:100%;border-collapse:collapse}td,th{text-align:right;padding:12px;border-bottom:1px solid #2c3b59}.badge{background:#293f66;padding:5px 9px;border-radius:30px}.flash{background:#604523;padding:12px;border-radius:9px;margin:10px 0}.muted{color:#91a4c5;font-size:13px}code{direction:ltr;display:inline-block}
 </style>"""
-SHELL="""<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LaunchX</title>"""+STYLE+"""<header class="top"><div class="logo">⚡ LaunchX</div><div>{% if user %}{{user}} · <a href="/logout">تسجيل الخروج</a>{% endif %}</div></header><main class="wrap">{% with ms=get_flashed_messages() %}{% for m in ms %}<div class="flash">{{m}}</div>{% endfor %}{% endwith %}{{body|safe}}</main></html>"""
+SHELL="""<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LaunchX</title>"""+STYLE+"""<header class="top"><div class="logo">⚡ LaunchX</div><div>{% if user %}<a href="/settings">إعدادات الربط</a> · {{user}} · <a href="/logout">تسجيل الخروج</a>{% endif %}</div></header><main class="wrap">{% with ms=get_flashed_messages() %}{% for m in ms %}<div class="flash">{{m}}</div>{% endfor %}{% endwith %}{{body|safe}}</main></html>"""
 def page(body,**ctx): return render_template_string(SHELL,body=body,user=session.get("user"),**ctx)
 LOGIN="""<div class="card" style="max-width:430px;margin:55px auto"><h1>تسجيل الدخول</h1><form method="post"><label>اسم المستخدم</label><input name="username" required autocomplete="username"><label>كلمة المرور</label><input name="password" type="password" required autocomplete="current-password"><button class="btn">دخول</button></form><p class="muted">اضبط ADMIN_USER وADMIN_PASSWORD وSECRET_KEY قبل النشر.</p></div>"""
 HOME="""<section class="hero"><h1>كل مشاريعك في لوحة واحدة</h1><p>LaunchX مركز لإدارة مصادر المشاريع ومزودي النشر. أضف مستودع GitHub أو ارفع أرشيف ZIP، تابع الحالة وسجل النشاط، وجهّز المشروع للربط بمزود الاستضافة.</p><a class="btn" href="/projects/new">＋ مشروع جديد</a></section>
@@ -49,7 +63,53 @@ HOME="""<section class="hero"><h1>كل مشاريعك في لوحة واحدة</
 <div class="card"><h2>مزودو النشر</h2><div class="grid">{% for p in providers %}<div>◈ {{p}}</div>{% endfor %}</div><p class="muted">القائمة لا تعني أن التكامل أو النشر التلقائي مفعّل؛ كل مزود يحتاج إعداد API وصلاحياته.</p></div>"""
 NEW="""<div class="card"><h1>إضافة مشروع</h1><form method="post" enctype="multipart/form-data"><label>اسم المشروع</label><input name="name" maxlength="70" required><label>نوع المصدر</label><select name="kind"><option value="github">GitHub</option><option value="zip">ملف ZIP</option></select><label>رابط المستودع</label><input name="repo" placeholder="https://github.com/owner/repository"><label>ملف ZIP</label><input type="file" name="archive" accept=".zip"><label>مزود الاستضافة</label><select name="provider">{% for p in providers %}<option>{{p}}</option>{% endfor %}</select><label>ملاحظات أو أمر البناء</label><textarea name="notes" rows="3" placeholder="مثال: npm run build"></textarea><button class="btn">حفظ المشروع</button> <a class="btn secondary" href="/">رجوع</a></form></div>"""
 DETAIL="""<div class="card"><h1>{{p.name}}</h1><p>المصدر: {{p.source}} · المزود: {{p.provider}}</p><p>الحالة: <span class="badge">{{p.status}}</span></p><p>{{p.notes or "لا توجد ملاحظات."}}</p><h3>سجل النشاط</h3>{% for e in events %}<p class="muted">{{e.created_at}} — {{e.message}}</p>{% else %}<p>لا يوجد نشاط بعد.</p>{% endfor %}<form method="post" action="/projects/{{p.id}}/activity"><label>إضافة ملاحظة</label><input name="message" required><button class="btn">حفظ</button></form><form method="post" action="/projects/{{p.id}}/delete" onsubmit="return confirm('حذف المشروع من لوحة LaunchX؟')"><button class="btn danger">حذف المشروع من اللوحة</button></form><p class="muted">لا يؤدي ذلك إلى حذف المستودع الأصلي أو موارد مزود الاستضافة.</p><a href="/">العودة للوحة</a></div>"""
-@app.get("/health")
+
+SETTINGS="""<section class="hero"><h1>إعدادات ربط منصات النشر</h1><p>أدخل مفاتيح حساباتك هنا مباشرة. تُشفّر قبل تخزينها ولا نعرض قيمها مرة أخرى. اترك الحقل فارغًا عند التعديل إذا لم تكن تريد استبدال المفتاح؟ استخدم زر الحفظ بعد إدخال جميع الحقول المطلوبة.</p></section>
+<div class="grid">{% for item in items %}<div class="card"><h2>{{item.name}}</h2><p>{% if item.connected %}<span class="badge">تم حفظ بيانات الربط</span>{% else %}<span class="badge">غير مربوط</span>{% endif %}</p><form method="post" action="/settings">
+<input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="provider" value="{{item.name}}">
+{% for key,label in item.fields %}<label>{{label}}</label><input name="{{key}}" type="password" autocomplete="new-password" placeholder="{% if item.connected %}اتركه فارغًا للاحتفاظ بالقيمة الحالية{% else %}أدخل {{label}}{% endif %}" {% if not item.connected %}required{% endif %}>{% endfor %}
+<button class="btn">حفظ بيانات الربط</button></form>
+{% if item.connected %}<form method="post" action="/settings"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="provider" value="{{item.name}}"><input type="hidden" name="action" value="remove"><button class="btn danger">إزالة الربط</button></form>{% endif %}
+</div>{% endfor %}</div>
+<div class="card"><h3>مهم قبل النشر</h3><p>هذه الصفحة تحفظ المفاتيح بأمان. اختبار الصلاحيات وتنفيذ عمليات البناء والنشر لكل مزود مرحلة منفصلة؛ لن نعرض المشروع على أنه منشور إلا بعد تأكيد المزود وإرجاع رابط صالح.</p><a class="btn secondary" href="/">العودة للوحة</a></div>"""
+@app.route("/settings",methods=["GET","POST"])
+def settings():
+    if not session.get("user"): return redirect("/login")
+    if "csrf" not in session: session["csrf"]=secrets.token_urlsafe(32)
+    if request.method=="POST":
+        supplied=request.form.get("csrf","")
+        if not hmac.compare_digest(supplied,session["csrf"]): abort(400)
+        provider=request.form.get("provider","")
+        if provider not in CREDENTIAL_FIELDS: abort(400)
+        with conn() as c:
+            old=c.execute("SELECT encrypted_payload FROM provider_credentials WHERE provider=?",(provider,)).fetchone()
+            if request.form.get("action")=="remove":
+                c.execute("DELETE FROM provider_credentials WHERE provider=?",(provider,))
+                flash("تمت إزالة بيانات ربط "+provider+".")
+                return redirect("/settings")
+            current={}
+            if old:
+                try: current=json.loads(vault().decrypt(old["encrypted_payload"]).decode())
+                except (InvalidToken,ValueError,TypeError): 
+                    flash("تعذر فك بيانات الربط الحالية. لم يتم تعديلها.")
+                    return redirect("/settings")
+            updated={}
+            for key,label in CREDENTIAL_FIELDS[provider]:
+                value=request.form.get(key,"").strip()
+                if value: updated[key]=value
+                elif key in current: updated[key]=current[key]
+                else:
+                    flash("أكمل جميع الحقول المطلوبة لمنصة "+provider+".")
+                    return redirect("/settings")
+            encrypted=vault().encrypt(json.dumps(updated,separators=(",",":")).encode())
+            c.execute("INSERT INTO provider_credentials(provider,encrypted_payload,updated_at) VALUES(?,?,?) ON CONFLICT(provider) DO UPDATE SET encrypted_payload=excluded.encrypted_payload,updated_at=excluded.updated_at",(provider,encrypted,now()))
+        flash("تم حفظ بيانات ربط "+provider+" مشفّرة.")
+        return redirect("/settings")
+    with conn() as c:
+        saved={r["provider"] for r in c.execute("SELECT provider FROM provider_credentials").fetchall()}
+    items=[{"name":p,"fields":CREDENTIAL_FIELDS[p],"connected":p in saved} for p in CREDENTIAL_FIELDS]
+    return page(SETTINGS,items=items,csrf=session["csrf"])
+\n@app.get("/health")
 def health(): return {"status":"ok","service":"LaunchX"}
 @app.route("/login",methods=["GET","POST"])
 def login():
