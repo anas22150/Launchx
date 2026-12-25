@@ -7,9 +7,10 @@ LaunchX هي لوحة تحكم تأسيسية لإدارة مشاريع الوي
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-export ADMIN_USER=admin
-export ADMIN_PASSWORD='ضع-كلمة-مرور-قوية'
-export SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+export ADMIN_USER='launchx-admin'
+export ADMIN_PASSWORD='ضع-قيمة قوية لا تقل عن 20 حرفًا'
+export SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+export COOKIE_SECURE=0 # للتشغيل المحلي عبر HTTP فقط
 python app.py
 ```
 افتح المنفذ 3000. مسار فحص الصحة: `/health`.
@@ -18,8 +19,9 @@ python app.py
 - Runtime: Python
 - Start command: `gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120`
 - أضف المتغيرات: `PORT`, `DATA_DIR`, `SECRET_KEY`, `ADMIN_USER`, `ADMIN_PASSWORD`.
+- عيّن `COOKIE_SECURE=1` (أو اتركه افتراضيًا) عند النشر عبر HTTPS.
+- التطبيق يرفض التشغيل إذا كانت أسرار الدخول ناقصة أو قصيرة؛ لا توجد كلمة مرور افتراضية.
 - استخدم مساحة تخزين دائمة لـ `DATA_DIR` إذا كانت الاستضافة توفرها.
-- غيّر بيانات الدخول الافتراضية قبل إتاحة الموقع على الإنترنت.
 
 ## ما يعمل في هذه النسخة
 - لوحة دخول إدارية.
