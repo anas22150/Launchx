@@ -10,10 +10,19 @@ UPLOADS=DATA/"uploads"
 DATA.mkdir(parents=True,exist_ok=True); UPLOADS.mkdir(parents=True,exist_ok=True)
 DB=DATA/"launchx.sqlite3"
 app=Flask(__name__)
-app.secret_key=os.getenv("SECRET_KEY") or secrets.token_hex(32)
-app.config["MAX_CONTENT_LENGTH"]=100*1024*1024
-ADMIN_USER=os.getenv("ADMIN_USER","admin")
-ADMIN_PASSWORD=os.getenv("ADMIN_PASSWORD","change-this-now")
+SECRET_KEY=os.getenv("SECRET_KEY","")
+ADMIN_USER=os.getenv("ADMIN_USER","")
+ADMIN_PASSWORD=os.getenv("ADMIN_PASSWORD","")
+if len(SECRET_KEY)<40 or len(ADMIN_USER)<4 or len(ADMIN_PASSWORD)<20:
+    raise RuntimeError("Set SECRET_KEY (40+ chars), ADMIN_USER (4+ chars), and ADMIN_PASSWORD (20+ chars) in the hosting environment.")
+app.secret_key=SECRET_KEY
+app.config.update(
+    MAX_CONTENT_LENGTH=100*1024*1024,
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=os.getenv("COOKIE_SECURE","1")=="1",
+    PERMANENT_SESSION_LIFETIME=3600,
+)
 PROVIDERS=["Render","Vercel","Netlify","Cloudflare Pages","GitHub Pages","Railway","Custom"]
 def now(): return datetime.now(timezone.utc).isoformat(timespec="seconds")
 def conn():
