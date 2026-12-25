@@ -163,7 +163,8 @@ def test_provider():
     except Exception:
         flash("تعذر الاتصال بـ "+provider+". قد تكون الخدمة غير متاحة مؤقتًا أو بيانات الربط غير صحيحة.")
     return redirect("/settings")
-\n@app.get("/health")
+
+@app.get("/health")
 def health(): return {"status":"ok","service":"LaunchX"}
 @app.route("/login",methods=["GET","POST"])
 def login():
