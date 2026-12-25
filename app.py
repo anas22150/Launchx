@@ -24,9 +24,8 @@ app.config.update(
     SESSION_COOKIE_SECURE=os.getenv("COOKIE_SECURE","1")=="1",
     PERMANENT_SESSION_LIFETIME=3600,
 )
-PROVIDERS=["Render","Vercel","Netlify","Cloudflare Pages","GitHub Pages","Railway","Custom"]
+PROVIDERS=["Vercel","Netlify","Cloudflare Pages","GitHub Pages","Railway","Custom"]
 CREDENTIAL_FIELDS={
- "Render":[("api_key","Render API Key")],
  "Vercel":[("token","Vercel Access Token")],
  "Netlify":[("token","Netlify Personal Access Token")],
  "Cloudflare Pages":[("api_token","Cloudflare API Token"),("account_id","Cloudflare Account ID")],
@@ -125,10 +124,7 @@ def test_provider():
     try:
         data=json.loads(vault().decrypt(row["encrypted_payload"]).decode())
         token=data.get("api_key") or data.get("api_token") or data.get("token")
-        if provider=="Render":
-            url="https://api.render.com/v1/services?limit=1"
-            req=urllib.request.Request(url,headers={"Authorization":"Bearer "+token,"Accept":"application/json"})
-        elif provider=="Vercel":
+        if provider=="Vercel":
             url="https://api.vercel.com/v2/user"
             req=urllib.request.Request(url,headers={"Authorization":"Bearer "+token})
         elif provider=="Netlify":
